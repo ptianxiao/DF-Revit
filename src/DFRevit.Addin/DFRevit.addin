@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>DF Revit Bridge</Name>
+    <Assembly>DFRevit\DFRevit.Addin.dll</Assembly>
+    <FullClassName>DFRevit.Addin.App</FullClassName>
+    <AddInId>7c1f6d3a-52e4-4b0e-9a57-3f0c6b8e21d4</AddInId>
+    <VendorId>DFRV</VendorId>
+    <VendorDescription>DevilFruit</VendorDescription>
+  </AddIn>
+</RevitAddIns>

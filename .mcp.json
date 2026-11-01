@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "revit": { "type": "http", "url": "http://localhost:48884/mcp" }
+  }
+}
