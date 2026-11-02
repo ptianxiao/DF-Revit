@@ -4,8 +4,9 @@ namespace DFRevit.Addin;
 
 /// <summary>
 /// Element geometry as triangle meshes, one layer per category, in the shape of the app's model
-/// exports (scripts/upload-reference.mjs): metres, z up, in the model's shared coordinates, so it
-/// lands where the Rhino exports do. `elements` adds, per Revit element, the run of indices it owns,
+/// exports (scripts/upload-reference.mjs): metres, z up, in the model's internal coordinates unless
+/// shared are asked for (the project's Rhino models sit on the internal origin; its shared coordinates
+/// are hundreds of kilometres away). `elements` adds, per Revit element, the run of indices it owns,
 /// so a triangle picked in three.js can be traced back to its element.
 /// </summary>
 internal static class GeometryExport

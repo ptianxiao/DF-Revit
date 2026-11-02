@@ -18,7 +18,7 @@ internal static class RevitTools
     {
         tools.Add(new Tool(
             "revit_status",
-            "What is open in Revit: the document, active view, shared coordinate transform, whether writes are enabled, and how many app tabs are connected. Call this first.",
+            "What is open in Revit: the document, active view, shared coordinate transform, whether writes are enabled, and how many app tabs and Rhinos are connected. Call this first.",
             Schema.Object(),
             async (_, ct) => await revit.Run<object?>(app => Status(app, hub, allowWrites), ct)));
 
@@ -95,13 +95,13 @@ internal static class RevitTools
             GeometrySchema(),
             async (a, ct) =>
             {
-                if (hub.ClientCount == 0) throw new ToolException("The app is not connected. Open it with the Revit bridge enabled.");
+                if (hub.AppCount == 0) throw new ToolException("The app is not connected. Open it with the Revit bridge enabled.");
                 var request = GeometryRequest.From(a);
                 var export = await revit.Run(app => request.Export(Doc(app)), ct);
-                hub.Broadcast("geometry", export);
+                hub.Broadcast("geometry", export, appsOnly: true);
                 return new
                 {
-                    sentTo = hub.ClientCount,
+                    sentTo = hub.AppCount,
                     export.NextOffset,
                     layers = export.Layers.Select(l => new { l.Name, l.Objects, triangles = l.Indices.Count / 3 }).ToList(),
                 };
@@ -142,7 +142,7 @@ internal static class RevitTools
         ("ids", Schema.IntList("These elements")),
         ("category", Schema.Str("Or every element in this category, by name or BuiltInCategory")),
         ("detail", Schema.Str("coarse, medium (default) or fine")),
-        ("coordinates", Schema.Str("shared (default, where the Rhino exports sit) or internal")),
+        ("coordinates", Schema.Str("internal (default, where the project's Rhino models sit) or shared")),
         ("offset", Schema.Int("Elements to skip; default 0")),
         ("limit", Schema.Int($"Elements per page; default 500, at most {MaxGeometryPage}")));
 
@@ -160,7 +160,7 @@ internal static class RevitTools
                 "fine" => ViewDetailLevel.Fine,
                 var other => throw new ToolException($"Unknown detail '{other}'."),
             };
-            var shared = (a.Str("coordinates") ?? "shared") switch
+            var shared = (a.Str("coordinates") ?? "internal") switch
             {
                 "shared" => true,
                 "internal" => false,
@@ -217,7 +217,8 @@ internal static class RevitTools
         var ui = app.ActiveUIDocument;
         var revit = app.Application.VersionName;
         var build = app.Application.VersionBuild;
-        if (ui is null) return new { revit, build, writesEnabled = allowWrites, appClients = hub.ClientCount, document = (object?)null };
+        var rhinoClients = hub.ClientCount - hub.AppCount;
+        if (ui is null) return new { revit, build, writesEnabled = allowWrites, appClients = hub.AppCount, rhinoClients, document = (object?)null };
 
         var doc = ui.Document;
         var t = GeometryExport.SharedTransform(doc);
@@ -228,7 +229,8 @@ internal static class RevitTools
             revit,
             build,
             writesEnabled = allowWrites,
-            appClients = hub.ClientCount,
+            appClients = hub.AppCount,
+            rhinoClients,
             document = new { title = doc.Title, path = doc.PathName, workshared = doc.IsWorkshared, modified = doc.IsModified, activeView = ui.ActiveView?.Name, site = doc.ActiveProjectLocation.Name },
             coordinates = new
             {

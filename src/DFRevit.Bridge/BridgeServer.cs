@@ -6,7 +6,7 @@ namespace DFRevit.Bridge;
 
 /// <summary>
 /// The local server: POST /mcp for AI clients (MCP over Streamable HTTP, JSON responses only),
-/// /bridge for the app (WebSocket, see BridgeHub) and GET /health.
+/// /bridge for the app and Rhino (WebSocket, see BridgeHub) and GET /health.
 /// It listens on localhost only and refuses browser pages from any origin not on the list.
 /// </summary>
 public sealed class BridgeServer : IDisposable
@@ -100,10 +100,10 @@ public sealed class BridgeServer : IDisposable
                     break;
                 case "/bridge" when req.IsWebSocketRequest:
                     var ws = await ctx.AcceptWebSocketAsync(null, TimeSpan.FromSeconds(30));
-                    await Hub.ServeAsync(ws.WebSocket, _stop.Token);
+                    await Hub.ServeAsync(ws.WebSocket, req.QueryString["role"] != "rhino", _stop.Token);
                     break;
                 case "/health" when req.HttpMethod == "GET":
-                    await WriteAsync(res, 200, new { name = "df-revit-bridge", version = Version, appClients = Hub.ClientCount });
+                    await WriteAsync(res, 200, new { name = "df-revit-bridge", version = Version, appClients = Hub.AppCount, rhinoClients = Hub.ClientCount - Hub.AppCount });
                     break;
                 default:
                     await WriteAsync(res, 404, new { error = "Not found." });

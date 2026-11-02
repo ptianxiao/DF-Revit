@@ -222,6 +222,58 @@ public sealed class BridgeTests : IDisposable
         Assert.Contains("not connected", body.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    private async Task<ClientWebSocket> Rhino()
+    {
+        var ws = new ClientWebSocket();
+        await ws.ConnectAsync(new Uri($"ws://{_base}/bridge?role=rhino"), CancellationToken.None);
+        await WaitFor(() => _server.Hub.ClientCount >= 1);
+        return ws;
+    }
+
+    [Fact]
+    public async Task Rhino_calls_tools_and_hears_events_but_does_not_count_as_an_app()
+    {
+        using var ws = await Rhino();
+        Assert.Equal(0, _server.Hub.AppCount);
+        await Send(ws, """{"id":1,"tool":"hidden"}""");
+        Assert.Equal("secret", (await Receive(ws)).GetProperty("result").GetString());
+        _server.Hub.Broadcast("selectionChanged", new { ids = new[] { 5L } });
+        Assert.Equal("selectionChanged", (await Receive(ws)).GetProperty("event").GetString());
+    }
+
+    [Fact]
+    public async Task App_calls_go_to_the_app_even_when_Rhino_connected_last()
+    {
+        using var app = await App();
+        using var rhino = await Rhino();
+        await WaitFor(() => _server.Hub.ClientCount == 2);
+        var mcp = Rpc(Call("ask_app"));
+        var call = await Receive(app);
+        await Send(app, $$$"""{"replyTo":"{{{call.GetProperty("callId").GetString()}}}","result":1}""");
+        var (_, body) = await mcp;
+        Assert.False(body.GetProperty("result").TryGetProperty("isError", out _));
+    }
+
+    [Fact]
+    public async Task Calling_the_app_with_only_Rhino_connected_says_so()
+    {
+        using var ws = await Rhino();
+        var (_, body) = await Rpc(Call("ask_app"));
+        Assert.True(body.GetProperty("result").GetProperty("isError").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Apps_only_events_skip_Rhino()
+    {
+        using var app = await App();
+        using var rhino = await Rhino();
+        await WaitFor(() => _server.Hub.ClientCount == 2);
+        _server.Hub.Broadcast("geometry", new { }, appsOnly: true);
+        Assert.Equal("geometry", (await Receive(app)).GetProperty("event").GetString());
+        _server.Hub.Broadcast("selectionChanged", new { });
+        Assert.Equal("selectionChanged", (await Receive(rhino)).GetProperty("event").GetString());
+    }
+
     [Fact]
     public async Task A_closing_tab_is_forgotten()
     {

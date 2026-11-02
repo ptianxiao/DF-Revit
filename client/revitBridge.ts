@@ -8,7 +8,7 @@
 //   const { layers, nextOffset } = await revit.call('export_geometry', { category: 'Walls' })
 //   await revit.call('select_elements', { ids: [123], zoom: true })
 //
-// Geometry is metres, z up, in Revit's shared coordinates; for three.js write (x, y, z) as
+// Geometry is metres, z up, in Revit's internal coordinates unless shared are asked for; for three.js write (x, y, z) as
 // (x, z, -y), as scripts/upload-reference.mjs does. layer.elements maps index runs to element ids.
 
 export type RevitEvent = 'selectionChanged' | 'viewActivated' | 'documentChanged' | 'geometry' | 'connected' | 'disconnected'

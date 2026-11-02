@@ -5,7 +5,9 @@ using System.Text.Json;
 namespace DFRevit.Bridge;
 
 /// <summary>
-/// The app's side of the bridge, over one WebSocket per open browser tab. All messages are JSON text:
+/// The clients' side of the bridge, over one WebSocket per open browser tab or Rhino (which connects
+/// with ?role=rhino). Rhino calls tools and hears events, but is not an "app": app_call and pushed
+/// geometry stay with the browser tabs. All messages are JSON text:
 ///   app to Revit:   { id, tool, args }                then { id, result } or { id, error }
 ///   Revit to app:   { event, data }                   pushed as things change
 ///   Revit to app:   { callId, method, args }          then { replyTo: callId, result } or { replyTo, error }
@@ -15,9 +17,10 @@ public sealed class BridgeHub(ToolRegistry tools)
     private const int MaxMessageBytes = 16 * 1024 * 1024;
     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    private sealed class Client(WebSocket socket)
+    private sealed class Client(WebSocket socket, bool isApp)
     {
         public readonly WebSocket Socket = socket;
+        public readonly bool IsApp = isApp;
         public readonly SemaphoreSlim SendLock = new(1, 1);
         public readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> Pending = new();
         public readonly long ConnectedAt = Environment.TickCount64;
@@ -26,13 +29,17 @@ public sealed class BridgeHub(ToolRegistry tools)
     private readonly ConcurrentDictionary<Guid, Client> _clients = new();
     private long _nextCall;
 
+    /// <summary>Everyone connected, Rhino included.</summary>
     public int ClientCount => _clients.Count;
 
-    /// <summary>Tells every connected app; never blocks the caller, which may be Revit's own thread.</summary>
-    public void Broadcast(string eventName, object? data)
+    /// <summary>The browser tabs.</summary>
+    public int AppCount => _clients.Values.Count(c => c.IsApp);
+
+    /// <summary>Tells every client, or only the apps; never blocks the caller, which may be Revit's own thread.</summary>
+    public void Broadcast(string eventName, object? data, bool appsOnly = false)
     {
-        if (_clients.IsEmpty) return;
-        var clients = _clients.Values.ToArray();
+        var clients = _clients.Values.Where(c => c.IsApp || !appsOnly).ToArray();
+        if (clients.Length == 0) return;
         _ = Task.Run(async () =>
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @event = eventName, data }, Json);
@@ -43,7 +50,7 @@ public sealed class BridgeHub(ToolRegistry tools)
     /// <summary>Asks the most recently connected app (the tab opened last) to run a method it registered.</summary>
     public async Task<JsonElement> CallAppAsync(string method, object? args, TimeSpan timeout, CancellationToken ct)
     {
-        var client = _clients.Values.MaxBy(c => c.ConnectedAt)
+        var client = _clients.Values.Where(c => c.IsApp).MaxBy(c => c.ConnectedAt)
             ?? throw new ToolException("The app is not connected. Open it with the Revit bridge enabled.");
         var callId = $"c{Interlocked.Increment(ref _nextCall)}";
         var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -63,10 +70,10 @@ public sealed class BridgeHub(ToolRegistry tools)
         }
     }
 
-    internal async Task ServeAsync(WebSocket socket, CancellationToken ct)
+    internal async Task ServeAsync(WebSocket socket, bool isApp, CancellationToken ct)
     {
         var id = Guid.NewGuid();
-        var client = new Client(socket);
+        var client = new Client(socket, isApp);
         _clients[id] = client;
         try
         {

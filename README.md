@@ -1,13 +1,14 @@
 # DF Revit Bridge
 
-A Revit 2026.5 add-in that runs a local server inside Revit, so AI clients and the DF-TBR three.js app
-can both work with the open model.
+A Revit 2026.5 add-in that runs a local server inside Revit, so AI clients, the DF-TBR three.js app and
+Rhino can all work with the open model.
 
 ```
 Claude Code / Desktop ── MCP over HTTP ──  POST localhost:48884/mcp ─┐
                                                                      ├─ same tools ─ Revit API thread
-DF-TBR (three.js)     ── WebSocket ──────  ws://localhost:48884/bridge ┘
-                      <─ selection, view and model changes, pushed
+DF-TBR (three.js)     ── WebSocket ──────  ws://localhost:48884/bridge ┤
+                      <─ selection, view and model changes, pushed     │
+Rhino (Velocity)      ── WebSocket ──  ws://localhost:48884/bridge?role=rhino ┘
 ```
 
 MCP is the door for AI clients. The browser app uses the WebSocket, because it needs pushed events and
@@ -30,6 +31,17 @@ unsigned, so Revit asks once; choose **Always Load**. If it fails to start, see
 `.mcp.json` registers the server for Claude Code in this folder. For another client, the URL is
 `http://localhost:48884/mcp`.
 
+Claude Desktop starts only local (stdio) servers from its config, so `scripts/mcp-stdio.mjs` relays
+stdin to that URL (Node 18 or later, no dependencies). Add it under `mcpServers` in
+`claude_desktop_config.json` and restart Claude Desktop:
+
+```json
+"revit": { "command": "C:/Program Files/nodejs/node.exe", "args": ["C:/path/to/DF-Revit/scripts/mcp-stdio.mjs"] }
+```
+
+If Revit is not running when Claude Desktop starts, the relay answers with no tools, then tells Claude
+Desktop to reload them once the add-in answers.
+
 ## Tools
 
 | Tool | Does | AI | App |
@@ -45,8 +57,15 @@ unsigned, so Revit asks once; choose **Always Load**. If it fails to start, see
 ## Connecting the app
 
 Copy `client/revitBridge.ts` into the app; its header shows the use. Geometry follows the layer shape of
-the app's `scripts/upload-reference.mjs`: metres, z up, shared coordinates. Each layer also has `elements`,
+the app's `scripts/upload-reference.mjs`: metres, z up, internal coordinates by default, where the project's
+Rhino models sit (`coordinates: "shared"` asks for shared). Each layer also has `elements`,
 the index run of each Revit element, so a picked triangle leads back to its element id.
+
+## Connecting Rhino
+
+The Velocity plugin's `VelocityRevit` command (Velocity repository, `plugins/rhino`) pulls geometry with
+`export_geometry` and follows the selection both ways. It connects with `?role=rhino`, so it is not an app:
+`app_call` and `send_geometry_to_app` still reach only the browser tabs, whichever connected last.
 
 ## Settings
 
