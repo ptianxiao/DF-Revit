@@ -57,6 +57,38 @@ internal static class RevitTools
             }));
 
         tools.Add(new Tool(
+            "design_options",
+            "The design option being edited now (null when it is the main model), and every option set with its options: which is primary and how many elements each holds.",
+            Schema.Object(),
+            async (_, ct) => await revit.Run<object?>(app => DesignOptions(Doc(app)), ct)));
+
+        tools.Add(new Tool(
+            "set_design_option",
+            "Makes a design option the one being edited, as the Design Options box on Revit's status bar does, or goes back to the Main Model. " +
+            "Call design_options first: option names repeat between sets, so give optionId, or option with set. When a name is ambiguous " +
+            "this returns the candidates and switches nothing; ask the user which. Succeeds only when Revit reports the switch. Does not change the model.",
+            Schema.Object(
+                null,
+                ("optionId", Schema.Int("The option's id, from design_options")),
+                ("option", Schema.Str("Or the option's name")),
+                ("set", Schema.Str("The option set's name, when option names repeat")),
+                ("mainModel", Schema.Bool("true to go back to the Main Model"))),
+            async (a, ct) => await DesignOptionSwitch.Run(revit, OptLong(a, "optionId"), a.Str("option"), a.Str("set"), a.Bool("mainModel", false), ct)));
+
+        tools.Add(new Tool(
+            "activate_view",
+            "Opens a view or sheet in Revit and makes it the active view, by id or by name (a sheet also by its number). " +
+            "When a name matches several views this returns the candidates and opens nothing. Does not change the model.",
+            Schema.Object(null, ("id", Schema.Int("The view's element id")), ("name", Schema.Str("Or its name"))),
+            async (a, ct) =>
+            {
+                var id = OptLong(a, "id");
+                var name = a.Str("name");
+                if (id is null && string.IsNullOrWhiteSpace(name)) throw new ToolException("Give id or name.");
+                return await revit.Run<object?>(app => ActivateView(UiDoc(app), id, name), ct);
+            }));
+
+        tools.Add(new Tool(
             "get_selection",
             "The elements selected in Revit now.",
             Schema.Object(),
@@ -231,7 +263,7 @@ internal static class RevitTools
             writesEnabled = allowWrites,
             appClients = hub.AppCount,
             rhinoClients,
-            document = new { title = doc.Title, path = doc.PathName, workshared = doc.IsWorkshared, modified = doc.IsModified, activeView = ui.ActiveView?.Name, site = doc.ActiveProjectLocation.Name },
+            document = new { title = doc.Title, path = doc.PathName, workshared = doc.IsWorkshared, modified = doc.IsModified, activeView = ui.ActiveView?.Name, site = doc.ActiveProjectLocation.Name, activeDesignOption = ActiveOption(doc) },
             coordinates = new
             {
                 sharedOriginMetres = Metres(t.Origin),
@@ -266,6 +298,42 @@ internal static class RevitTools
         };
     }
 
+    private static ElementId OptionSetId(DesignOption o) =>
+        o.get_Parameter(BuiltInParameter.OPTION_SET_ID)?.AsElementId() ?? ElementId.InvalidElementId;
+
+    /// <summary>The design option being edited, with its set; null when the main model is active.</summary>
+    private static object? ActiveOption(Document doc)
+    {
+        if (doc.GetElement(DesignOption.GetActiveDesignOptionId(doc)) is not DesignOption o) return null;
+        var set = OptionSetId(o);
+        return new { id = o.Id.Value, name = o.Name, set = doc.GetElement(set)?.Name, setId = set.Value, isPrimary = o.IsPrimary };
+    }
+
+    private static object DesignOptions(Document doc)
+    {
+        var activeId = DesignOption.GetActiveDesignOptionId(doc);
+        var sets = new FilteredElementCollector(doc)
+            .OfClass(typeof(DesignOption))
+            .Cast<DesignOption>()
+            .GroupBy(OptionSetId)
+            .Select(g => new
+            {
+                id = g.Key.Value,
+                name = doc.GetElement(g.Key)?.Name,
+                options = g.OrderByDescending(o => o.IsPrimary).ThenBy(o => o.Name).Select(o => new
+                {
+                    id = o.Id.Value,
+                    name = o.Name,
+                    isPrimary = o.IsPrimary,
+                    isActive = o.Id == activeId,
+                    elements = new FilteredElementCollector(doc).WherePasses(new ElementDesignOptionFilter(o.Id)).GetElementCount(),
+                }).ToList(),
+            })
+            .OrderBy(s => s.name)
+            .ToList();
+        return new { active = ActiveOption(doc), editingMainModel = activeId == ElementId.InvalidElementId, sets };
+    }
+
     private static object GetElement(Document doc, long id)
     {
         var e = doc.GetElement(new ElementId(id)) ?? throw new ToolException($"No element {id}.");
@@ -285,6 +353,66 @@ internal static class RevitTools
                 .OrderBy(p => p.name)
                 .ToList(),
         };
+    }
+
+    private static long? OptLong(JsonElement a, string name) =>
+        a.Str(name) is not { } s ? null
+        : long.TryParse(s, out var v) ? v
+        : throw new ToolException($"Argument '{name}' must be an integer.");
+
+    private static object ViewSummary(View v) => new
+    {
+        id = v.Id.Value,
+        name = v.Name,
+        viewType = v.ViewType.ToString(),
+        sheetNumber = (v as ViewSheet)?.SheetNumber,
+    };
+
+    private static object ActivateView(UIDocument ui, long? id, string? name)
+    {
+        var doc = ui.Document;
+        View view;
+        if (id is long i)
+        {
+            view = doc.GetElement(new ElementId(i)) as View ?? throw new ToolException($"No view {i}.");
+        }
+        else
+        {
+            var views = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Where(v => !v.IsTemplate && v.CanBePrinted).ToList();
+            var exact = views.Where(v => string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase)
+                                         || (v is ViewSheet s && string.Equals(s.SheetNumber, name, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (exact.Count > 1)
+                return new
+                {
+                    status = "ambiguous",
+                    message = $"{exact.Count} views are named '{name}'. Ask which one, then call again with its id.",
+                    candidates = exact.Select(ViewSummary).ToList(),
+                };
+            if (exact.Count == 0)
+                return new
+                {
+                    status = "not_found",
+                    message = $"No view named '{name}'.",
+                    candidates = views.Where(v => v.Name.Contains(name!, StringComparison.OrdinalIgnoreCase)).Take(30).Select(ViewSummary).ToList(),
+                };
+            view = exact[0];
+        }
+        if (view.IsTemplate) throw new ToolException($"'{view.Name}' is a view template, which cannot be opened.");
+
+        var before = ui.ActiveView;
+        if (before?.Id == view.Id) return new { status = "unchanged", active = ViewSummary(view) };
+        try
+        {
+            ui.ActiveView = view;
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e)
+        {
+            throw new ToolException($"Revit would not open '{view.Name}': {e.Message}");
+        }
+        var after = ui.ActiveView;
+        if (after?.Id != view.Id)
+            throw new ToolException($"Revit did not switch to '{view.Name}'. The active view is still '{after?.Name}'.");
+        return new { status = "switched", from = before is null ? null : ViewSummary(before), active = ViewSummary(after) };
     }
 
     private static object Select(UIDocument ui, long[] ids, bool zoom)

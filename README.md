@@ -52,11 +52,23 @@ Desktop to reload them once the add-in answers.
 |---|---|---|---|
 | `revit_status` | Document, view, shared coordinates, connected apps | yes | yes |
 | `list_categories`, `query_elements`, `get_element` | Read the model | yes | yes |
+| `design_options` | The option being edited (also in `revit_status`), and every option set with its options | yes | yes |
+| `set_design_option` | Switches the option being edited, or back to the Main Model (see below) | yes | yes |
+| `activate_view` | Opens a view or sheet by id or name | yes | yes |
 | `get_selection`, `select_elements` | Read or change Revit's selection | yes | yes |
 | `export_geometry` | Meshes by category, paged | no | yes |
 | `send_geometry_to_app` | Pushes meshes to the app; returns a summary | yes | yes |
 | `app_call` | Runs a method the app registered | yes | yes |
 | `set_parameter` | Changes a parameter, undoably. Only with `DFREVIT_ALLOW_WRITES=1` | yes | yes |
+
+The Revit API reads the design option being edited but cannot set it, so `set_design_option` picks it in the
+Design Options box on the status bar: Windows UI Automation finds the box as a control, by its items
+matching the options the API lists (each set's name heads its options, so a repeated option name is told
+apart by the heading above it), and the item selected with UI Automation, never by screen position or the
+mouse. Only a switch `GetActiveDesignOptionId` then confirms is reported as done; in a large model Revit
+takes most of a minute to switch, as it does by hand, so the call can take that long. Names are matched exactly as option set plus
+option; a name that repeats or matches nothing returns candidates and switches nothing. If the box cannot be
+found (hidden, or another Revit version or language) it says so and does nothing else.
 
 ## Connecting the app
 
@@ -98,3 +110,18 @@ node scripts/e2e.ts 48885                # needs a Revit with a model open on th
 
 `e2e.ts` changes Revit's selection, and a Comments value if writes are on. Run it against a scratch copy of
 a sample model, in a second Revit started with `DFREVIT_PORT=48885`, not against a project model.
+
+`tools/RevitSession` starts and ends Revit for an install-and-test cycle without a person at the keyboard:
+
+```powershell
+dotnet build tools/RevitSession -c Release
+RevitSession close                  # ends every Revit 2026 WITHOUT SAVING: test models only
+node scripts/install.mjs
+RevitSession open <model.rvt>       # starts Revit on it and waits until the add-in reports it
+RevitSession wait <model.rvt>       # the same for a Revit already started on it
+```
+
+Give a workshared model's local copy: Revit opened from the command line opens a central itself, without
+making a local copy. It presses only the expected button of a few known dialogs, through UI Automation (Always
+Load for this add-in, the local copy prompts, Opening Worksets, and notices with nothing but Close), and stops
+at any other dialog with its text and buttons.
