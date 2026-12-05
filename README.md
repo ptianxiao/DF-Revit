@@ -23,6 +23,10 @@ Needs the .NET 10 SDK: **Revit 2026.5 runs on .NET 10**, not the .NET 8 of earli
 ./scripts/install.ps1
 ```
 
+Where policy allows only signed PowerShell scripts, `node scripts/install.mjs` does the same. It finds
+`dotnet` through `DOTNET_ROOT`, then `%USERPROFILE%\dotnet` (the SDK's zip, unzipped there, needs no
+installer or admin rights), then the PATH.
+
 Close Revit first when reinstalling, since it holds the DLLs open. A running Revit notices a new manifest
 and offers to load it straight away, so the first install takes effect without a restart. The add-in is
 unsigned, so Revit asks once; choose **Always Load**. If it fails to start, see
