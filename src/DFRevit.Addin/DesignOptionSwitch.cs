@@ -46,8 +46,11 @@ internal static class DesignOptionSwitch
         if (snap.ActiveId == target.Id) return new { status = "unchanged", message = "That option is already the one being edited.", active = before };
 
         // UI Automation into Revit's own window must not run on Revit's thread, which has to stay free to answer it.
-        var combo = await Task.Run(() => FindCombo(snap.MainWindow, snap.Options), ct);
-        await Task.Run(() => Select(ItemElements(combo)[FindItem(combo, snap.Options, target)]), ct);
+        await Task.Run(() =>
+        {
+            var items = FindCombo(snap.MainWindow, snap.Options);
+            Select(items[FindItem(items, snap.Options, target)]);
+        }, ct);
         var after = await WaitForActive(revit, target.Id, ct);
 
         var active = Describe(snap.Options, after);
@@ -154,29 +157,49 @@ internal static class DesignOptionSwitch
         "Could not find the Design Options box on Revit's status bar (the control was not found). It may be hidden " +
         "(View > User Interface > Status Bar - Design Options), or this Revit's version or language lays it out differently.";
 
-    /// <summary>The status bar combo box whose items name the model's design options.</summary>
-    private static AutomationElement FindCombo(IntPtr mainWindow, List<Target> options)
+    /// <summary>The items of the status bar combo box that lists the model's design options.</summary>
+    /// <remarks>The status bar is found as a Windows control by its class, and only it is searched with UI
+    /// Automation: searching the whole window walks every ribbon control, which takes about ten seconds.</remarks>
+    private static List<AutomationElement> FindCombo(IntPtr mainWindow, List<Target> options)
     {
         if (mainWindow == IntPtr.Zero) throw new ToolException(NotFound);
-        var window = AutomationElement.FromHandle(mainWindow);
-        var bars = window.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.StatusBar));
-        var scored = bars.Cast<AutomationElement>()
-            .SelectMany(b => b.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox)).Cast<AutomationElement>())
-            .Select(c => (combo: c, score: Items(c).Count(i => options.Any(o => Matches(i, o)))))
+        var scored = StatusBars(mainWindow)
+            .SelectMany(b => AutomationElement.FromHandle(b)
+                .FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox)).Cast<AutomationElement>())
+            .Select(c => (combo: c, items: ItemElements(c)))
+            .Select(x => (x.combo, x.items, score: x.items.Count(i => options.Any(o => Matches(i.Current.Name ?? "", o)))))
             .Where(x => x.score > 0)
             .OrderByDescending(x => x.score)
             .ToList();
         if (scored.Count == 0) throw new ToolException(NotFound);
         if (scored.Count > 1 && scored[0].score == scored[1].score)
             throw new ToolException("Found more than one status bar box listing design options, so the control is not certain. Nothing was switched.");
-        var combo = scored[0].combo;
-        if (!combo.Current.IsEnabled)
+        if (!scored[0].combo.Current.IsEnabled)
             throw new ToolException("The Design Options box is greyed out: Revit may be in an edit mode or a command. Finish that and try again.");
-        return combo;
+        return scored[0].items;
     }
 
-    private static List<string> Items(AutomationElement combo) =>
-        ItemElements(combo).Select(i => i.Current.Name ?? "").ToList();
+    /// <summary>Every Windows status bar (class msctls_statusbar32) inside the main window.</summary>
+    private static List<IntPtr> StatusBars(IntPtr mainWindow)
+    {
+        var bars = new List<IntPtr>();
+        var name = new System.Text.StringBuilder(64);
+        EnumChildWindows(mainWindow, (h, _) =>
+        {
+            name.Clear();
+            if (GetClassName(h, name, name.Capacity) > 0 && name.ToString() == "msctls_statusbar32") bars.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return bars;
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int capacity);
 
     private static List<AutomationElement> ItemElements(AutomationElement combo) =>
         combo.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))
@@ -204,9 +227,8 @@ internal static class DesignOptionSwitch
     /// option name that repeats between sets is told apart by the heading above it. The list is read in that order
     /// and checked against the API's; if it does not fit, nothing is picked.
     /// </summary>
-    private static int FindItem(AutomationElement combo, List<Target> options, Target target)
+    private static int FindItem(List<AutomationElement> items, List<Target> options, Target target)
     {
-        var items = ItemElements(combo);
         var names = items.Select(i => i.Current.Name ?? "").ToList();
         var sets = options.Select(o => o.Set).Distinct().ToList();
         var seen = new HashSet<string?>();
