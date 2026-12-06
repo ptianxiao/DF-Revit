@@ -90,7 +90,7 @@ public sealed class BridgeServer : IDisposable
             switch (req.Url?.AbsolutePath.TrimEnd('/'))
             {
                 case "/mcp" when req.HttpMethod == "POST":
-                    await HandleMcpAsync(ctx);
+                    await HandleMcpAsync(ctx, fromBrowser: origin is not null);
                     break;
                 case "/mcp":
                     // This server opens no SSE stream and keeps no session, as the transport allows.
@@ -116,7 +116,7 @@ public sealed class BridgeServer : IDisposable
         }
     }
 
-    private async Task HandleMcpAsync(HttpListenerContext ctx)
+    private async Task HandleMcpAsync(HttpListenerContext ctx, bool fromBrowser)
     {
         JsonDocument doc;
         try { doc = await JsonDocument.ParseAsync(ctx.Request.InputStream, cancellationToken: _stop.Token); }
@@ -157,7 +157,7 @@ public sealed class BridgeServer : IDisposable
                 case "tools/list":
                     response = RpcResult(id, new
                     {
-                        tools = _tools.All.Where(t => t.AiVisible).Select(t => new
+                        tools = _tools.All.Where(t => t.AiVisible && !(fromBrowser && t.ProgramsOnly)).Select(t => new
                         {
                             name = t.Name,
                             description = t.Description,
@@ -167,7 +167,7 @@ public sealed class BridgeServer : IDisposable
                     });
                     break;
                 case "tools/call":
-                    response = await CallToolAsync(id, @params);
+                    response = await CallToolAsync(id, @params, fromBrowser);
                     break;
                 default:
                     response = RpcError(id, -32601, $"Unknown method {methodEl.GetString()}.");
@@ -189,11 +189,11 @@ public sealed class BridgeServer : IDisposable
         };
     }
 
-    private async Task<object> CallToolAsync(JsonElement id, JsonElement @params)
+    private async Task<object> CallToolAsync(JsonElement id, JsonElement @params, bool fromBrowser)
     {
         var name = @params.Str("name");
         var tool = name is null ? null : _tools.Find(name);
-        if (tool is null || !tool.AiVisible) return RpcError(id, -32602, $"Unknown tool {name}.");
+        if (tool is null || !tool.AiVisible || (fromBrowser && tool.ProgramsOnly)) return RpcError(id, -32602, $"Unknown tool {name}.");
 
         var args = @params.ValueKind == JsonValueKind.Object && @params.TryGetProperty("arguments", out var a) ? a : default;
         try

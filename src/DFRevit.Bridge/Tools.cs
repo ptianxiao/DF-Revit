@@ -8,13 +8,16 @@ public sealed class ToolException(string message) : Exception(message);
 
 /// <summary>One operation, callable by AI clients over MCP and by the app over the WebSocket.</summary>
 /// <param name="AiVisible">False keeps it from MCP, for results too large or too sensitive to enter a model's context.</param>
+/// <param name="ProgramsOnly">True keeps it from browser pages and WebSocket clients: only a local program calling MCP
+/// without an Origin header may run it, so a flaw in a web page cannot reach it.</param>
 public sealed record Tool(
     string Name,
     string Description,
     JsonObject InputSchema,
     Func<JsonElement, CancellationToken, Task<object?>> Run,
     bool ReadOnly = true,
-    bool AiVisible = true);
+    bool AiVisible = true,
+    bool ProgramsOnly = false);
 
 public sealed class ToolRegistry
 {

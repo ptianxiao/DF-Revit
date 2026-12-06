@@ -7,10 +7,15 @@
     <PlatformTarget>x64</PlatformTarget>
     <RevitDir Condition="'$(RevitDir)' == ''">C:\Program Files\Autodesk\Revit 2026</RevitDir>
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- A Revit add-in is loaded from its folder, so the packages it uses must be beside it. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="RevitAPI"><HintPath>$(RevitDir)\RevitAPI.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="RevitAPIUI"><HintPath>$(RevitDir)\RevitAPIUI.dll</HintPath><Private>False</Private></Reference>
     <ProjectReference Include="..\DFRevit.Bridge\DFRevit.Bridge.csproj" />
+    <!-- The version Rhino 8 ships, so Rhino.Inside.Revit and this add-in can share one copy in Revit's process. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.6.0" />
   </ItemGroup>
 </Project>

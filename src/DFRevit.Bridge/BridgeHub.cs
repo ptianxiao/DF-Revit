@@ -139,7 +139,7 @@ public sealed class BridgeHub(ToolRegistry tools)
             if (root.TryGetProperty("id", out var idValue)) id = idValue.Clone();
             var name = root.TryGetProperty("tool", out var t) ? t.GetString() : null;
             var tool = name is null ? null : tools.Find(name);
-            if (tool is null) throw new ToolException($"Unknown tool '{name}'.");
+            if (tool is null || tool.ProgramsOnly) throw new ToolException($"Unknown tool '{name}'.");
             var args = root.TryGetProperty("args", out var a) ? a.Clone() : default;
             reply = new { id, result = await tool.Run(args, ct) };
         }

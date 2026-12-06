@@ -51,7 +51,11 @@ Desktop to reload them once the add-in answers.
 | Tool | Does | AI | App |
 |---|---|---|---|
 | `revit_status` | Document, view, shared coordinates, connected apps | yes | yes |
-| `list_categories`, `query_elements`, `get_element` | Read the model | yes | yes |
+| `list_categories`, `query_elements`, `get_element` | Read the model; `get_element` gives every parameter | yes | yes |
+| `list_types` | Families and their types, loadable and system, by category | yes | yes |
+| `list_styles` | Line styles, filled region types, text types, dimension types | yes | yes |
+| `list_views` | Views (type, scale, level, template, sheet) and sheets (with their views) | yes | yes |
+| `run_code` | Runs a C# method body on Revit's thread, read-only (see below) | yes | no |
 | `design_options` | The option being edited (also in `revit_status`), and every option set with its options | yes | yes |
 | `set_design_option` | Switches the option being edited, or back to the Main Model (see below) | yes | yes |
 | `activate_view` | Opens a view or sheet by id or name | yes | yes |
@@ -69,6 +73,13 @@ mouse. Only a switch `GetActiveDesignOptionId` then confirms is reported as done
 takes most of a minute to switch, as it does by hand, so the call can take that long. Names are matched exactly as option set plus
 option; a name that repeats or matches nothing returns candidates and switches nothing. If the box cannot be
 found (hidden, or another Revit version or language) it says so and does nothing else.
+
+`run_code` is the way in for reads the other tools do not cover. The code is compiled with Roslyn 4.6.0, the
+version Rhino 8 ships, so Rhino.Inside.Revit and this add-in share one copy in Revit's process. It runs inside a
+transaction group that is always rolled back, so anything it changes, even in transactions of its own that it
+commits, is undone. Only a local program calling MCP may run it: it is not listed to browser pages (requests with
+an Origin) nor callable over the WebSocket. The first call takes about half a minute while Roslyn loads; later
+calls take well under a second.
 
 ## Connecting the app
 
@@ -96,7 +107,9 @@ Environment variables, read when Revit starts:
 ## Security and confidentiality
 
 - It listens on localhost, and browser pages are refused unless their origin is on the list in
-  `src/DFRevit.Addin/App.cs`. There is no token, so any program running as this user can call it.
+  `src/DFRevit.Addin/App.cs`. There is no token, so any program running as this user can call it, including
+  `run_code`, which runs any C# inside Revit. Its rollback keeps the model unchanged, but the code can still do what
+  any program can, such as reading files.
 - What an AI client's tool calls return (names, parameters) goes to that client's model provider. Geometry
   is kept out: `export_geometry` is not offered over MCP. DF-TBR's rules limit what may leave the project;
   keep them in mind when pointing an AI client at a project model.

@@ -57,6 +57,70 @@ internal static class RevitTools
             }));
 
         tools.Add(new Tool(
+            "list_types",
+            "Families and their types, loadable and system (such as Basic Wall), grouped by family. Filter by category and by a name in the family or type.",
+            Schema.Object(
+                null,
+                ("category", Schema.Str("Category name, such as Doors or Detail Items, or a BuiltInCategory")),
+                ("nameContains", Schema.Str("Only families or types whose name contains this")),
+                ("offset", Schema.Int("Families to skip; default 0")),
+                ("limit", Schema.Int($"Families per page; default 200, at most {MaxPage}"))),
+            async (a, ct) =>
+            {
+                var category = a.Str("category");
+                var nameContains = a.Str("nameContains");
+                var offset = Math.Max(0, a.Int("offset", 0));
+                var limit = Math.Clamp(a.Int("limit", 200), 1, MaxPage);
+                return await revit.Run<object?>(app => ListTypes(Doc(app), category, nameContains, offset, limit), ct);
+            }));
+
+        tools.Add(new Tool(
+            "list_styles",
+            "The drafting styles: line styles (weight, colour, pattern), filled region types (patterns, colours, masking), text types " +
+            "(font, size, width factor) and dimension types. Ask for one kind or all.",
+            Schema.Object(null, ("kind", Schema.Str("lines, filledRegions, text or dimensions; all when left out"))),
+            async (a, ct) =>
+            {
+                var kind = a.Str("kind");
+                if (kind is not (null or "lines" or "filledRegions" or "text" or "dimensions"))
+                    throw new ToolException($"Unknown kind '{kind}'. Use lines, filledRegions, text or dimensions.");
+                return await revit.Run<object?>(app => ListStyles(Doc(app), kind), ct);
+            }));
+
+        tools.Add(new Tool(
+            "list_views",
+            "Views (with type, scale, level, template and the sheet each is placed on) and sheets (with the views placed on them). " +
+            "View templates only when includeTemplates is true.",
+            Schema.Object(
+                null,
+                ("kind", Schema.Str("views or sheets; both when left out")),
+                ("nameContains", Schema.Str("Only views or sheets whose name (or sheet number) contains this")),
+                ("includeTemplates", Schema.Bool("Include view templates; default false")),
+                ("offset", Schema.Int("Items to skip in each list; default 0")),
+                ("limit", Schema.Int($"Items per list; default 200, at most {MaxPage}"))),
+            async (a, ct) =>
+            {
+                var kind = a.Str("kind");
+                if (kind is not (null or "views" or "sheets")) throw new ToolException($"Unknown kind '{kind}'. Use views or sheets.");
+                var nameContains = a.Str("nameContains");
+                var templates = a.Bool("includeTemplates", false);
+                var offset = Math.Max(0, a.Int("offset", 0));
+                var limit = Math.Clamp(a.Int("limit", 200), 1, MaxPage);
+                return await revit.Run<object?>(app => ListViews(Doc(app), kind, nameContains, templates, offset, limit), ct);
+            }));
+
+        tools.Add(new Tool(
+            "run_code",
+            "Runs C# on Revit's thread and returns what it returns, as JSON, for reads the other tools do not cover. The code is the " +
+            "body of a method with app (UIApplication), uidoc (UIDocument) and doc (Document) in scope, using System, System.Linq, " +
+            "System.Collections.Generic, Autodesk.Revit.DB and Autodesk.Revit.UI, and must end with return. Return plain values, " +
+            "anonymous objects or lists of them, not Revit objects. Read-only: it runs in a transaction group that is always rolled " +
+            "back, so any change it makes is undone. Example: return new FilteredElementCollector(doc).OfClass(typeof(Wall)).GetElementCount();",
+            Schema.Object(["code"], ("code", Schema.Str("The C# method body"))),
+            async (a, ct) => await CodeRunner.Run(revit, a.ReqStr("code"), ct),
+            ProgramsOnly: true));
+
+        tools.Add(new Tool(
             "design_options",
             "The design option being edited now (null when it is the main model), and every option set with its options: which is primary and how many elements each holds.",
             Schema.Object(),
@@ -353,6 +417,174 @@ internal static class RevitTools
                 .OrderBy(p => p.name)
                 .ToList(),
         };
+    }
+
+    private static object ListTypes(Document doc, string? category, string? nameContains, int offset, int limit)
+    {
+        var types = new FilteredElementCollector(doc).WhereElementIsElementType().Cast<ElementType>().Where(t => t.Category is not null);
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var id = ResolveCategory(doc, category).Id;
+            types = types.Where(t => t.Category.Id == id);
+        }
+        var families = types
+            .GroupBy(t => (category: t.Category.Name, family: t.FamilyName))
+            .Select(g => new
+            {
+                category = g.Key.category,
+                family = g.Key.family,
+                familyId = (g.First() as FamilySymbol)?.Family?.Id.Value,
+                loadable = g.First() is FamilySymbol,
+                types = g.OrderBy(t => t.Name).Select(t => new { id = t.Id.Value, name = t.Name }).ToList(),
+            });
+        if (!string.IsNullOrWhiteSpace(nameContains))
+            families = families
+                .Select(f => f.family.Contains(nameContains, StringComparison.OrdinalIgnoreCase)
+                    ? f
+                    : f with { types = f.types.Where(t => t.name.Contains(nameContains, StringComparison.OrdinalIgnoreCase)).ToList() })
+                .Where(f => f.types.Count > 0);
+        var list = families.OrderBy(f => f.category).ThenBy(f => f.family).ToList();
+        return new
+        {
+            totalFamilies = list.Count,
+            nextOffset = offset + limit < list.Count ? offset + limit : (int?)null,
+            families = list.Skip(offset).Take(limit).ToList(),
+        };
+    }
+
+    private static string? Hex(Color? c) => c is { IsValid: true } ? $"#{c.Red:X2}{c.Green:X2}{c.Blue:X2}" : null;
+
+    private static string? PatternName(Document doc, ElementId id) =>
+        id == LinePatternElement.GetSolidPatternId() ? "Solid" : doc.GetElement(id)?.Name;
+
+    private static object ListStyles(Document doc, string? kind)
+    {
+        object? lines = null, filledRegions = null, text = null, dimensions = null;
+
+        if (kind is null or "lines")
+            lines = Category.GetCategory(doc, BuiltInCategory.OST_Lines).SubCategories.Cast<Category>()
+                .Select(c => new
+                {
+                    id = c.GetGraphicsStyle(GraphicsStyleType.Projection)?.Id.Value,
+                    name = c.Name,
+                    weight = c.GetLineWeight(GraphicsStyleType.Projection),
+                    color = Hex(c.LineColor),
+                    pattern = PatternName(doc, c.GetLinePatternId(GraphicsStyleType.Projection)),
+                })
+                .OrderBy(s => s.name)
+                .ToList();
+
+        if (kind is null or "filledRegions")
+            filledRegions = new FilteredElementCollector(doc).OfClass(typeof(FilledRegionType)).Cast<FilledRegionType>()
+                .Select(t => new
+                {
+                    id = t.Id.Value,
+                    name = t.Name,
+                    foregroundPattern = doc.GetElement(t.ForegroundPatternId)?.Name,
+                    foregroundColor = Hex(t.ForegroundPatternColor),
+                    backgroundPattern = doc.GetElement(t.BackgroundPatternId)?.Name,
+                    backgroundColor = Hex(t.BackgroundPatternColor),
+                    masking = t.IsMasking,
+                    lineWeight = t.LineWeight,
+                })
+                .OrderBy(s => s.name)
+                .ToList();
+
+        if (kind is null or "text")
+            text = new FilteredElementCollector(doc).OfClass(typeof(TextNoteType)).Cast<TextNoteType>()
+                .Select(t => new
+                {
+                    id = t.Id.Value,
+                    name = t.Name,
+                    font = t.get_Parameter(BuiltInParameter.TEXT_FONT)?.AsString(),
+                    size = t.get_Parameter(BuiltInParameter.TEXT_SIZE)?.AsValueString(),
+                    widthFactor = t.get_Parameter(BuiltInParameter.TEXT_WIDTH_SCALE)?.AsDouble(),
+                    bold = t.get_Parameter(BuiltInParameter.TEXT_STYLE_BOLD)?.AsInteger() == 1,
+                    italic = t.get_Parameter(BuiltInParameter.TEXT_STYLE_ITALIC)?.AsInteger() == 1,
+                })
+                .OrderBy(s => s.name)
+                .ToList();
+
+        if (kind is null or "dimensions")
+            dimensions = new FilteredElementCollector(doc).OfClass(typeof(DimensionType)).Cast<DimensionType>()
+                .Where(t => !string.IsNullOrEmpty(t.Name))
+                .Select(t => new
+                {
+                    id = t.Id.Value,
+                    name = t.Name,
+                    style = t.StyleType.ToString(),
+                    family = t.FamilyName,
+                    font = t.get_Parameter(BuiltInParameter.TEXT_FONT)?.AsString(),
+                    textSize = t.get_Parameter(BuiltInParameter.TEXT_SIZE)?.AsValueString(),
+                })
+                .OrderBy(s => s.style).ThenBy(s => s.name)
+                .ToList();
+
+        return new { lines, filledRegions, text, dimensions };
+    }
+
+    private static object ListViews(Document doc, string? kind, string? nameContains, bool templates, int offset, int limit)
+    {
+        bool Named(string? s) => string.IsNullOrWhiteSpace(nameContains) || (s?.Contains(nameContains, StringComparison.OrdinalIgnoreCase) ?? false);
+        object Page<T>(List<T> all) => new
+        {
+            total = all.Count,
+            nextOffset = offset + limit < all.Count ? offset + limit : (int?)null,
+            items = all.Skip(offset).Take(limit).ToList(),
+        };
+
+        var sheets = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().Where(s => !s.IsTemplate).ToList();
+        object? views = null, sheetList = null;
+
+        if (kind is null or "views")
+        {
+            var placedOn = new Dictionary<ElementId, string>();
+            foreach (var s in sheets)
+                foreach (var v in s.GetAllPlacedViews()) placedOn.TryAdd(v, s.SheetNumber);
+            var all = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
+                .Where(v => v is not ViewSheet && (templates || !v.IsTemplate)
+                            && v.ViewType is not (ViewType.ProjectBrowser or ViewType.SystemBrowser or ViewType.Internal or ViewType.Undefined or ViewType.DrawingSheet)
+                            && Named(v.Name))
+                .Select(v => new
+                {
+                    id = v.Id.Value,
+                    name = v.Name,
+                    viewType = v.ViewType.ToString(),
+                    scale = v.ViewType is ViewType.Schedule or ViewType.Legend ? (int?)null : SafeScale(v),
+                    level = v.GenLevel?.Name,
+                    template = v.IsTemplate ? null : doc.GetElement(v.ViewTemplateId)?.Name,
+                    isTemplate = v.IsTemplate,
+                    sheet = placedOn.GetValueOrDefault(v.Id),
+                })
+                .OrderBy(v => v.viewType).ThenBy(v => v.name)
+                .ToList();
+            views = Page(all);
+        }
+
+        if (kind is null or "sheets")
+        {
+            var all = sheets
+                .Where(s => Named(s.Name) || Named(s.SheetNumber))
+                .Select(s => new
+                {
+                    id = s.Id.Value,
+                    number = s.SheetNumber,
+                    name = s.Name,
+                    views = s.GetAllPlacedViews().Select(v => doc.GetElement(v) as View).Where(v => v is not null)
+                        .Select(v => new { id = v!.Id.Value, name = v.Name, viewType = v.ViewType.ToString() }).ToList(),
+                })
+                .OrderBy(s => s.number)
+                .ToList();
+            sheetList = Page(all);
+        }
+
+        return new { views, sheets = sheetList };
+    }
+
+    private static int? SafeScale(View v)
+    {
+        try { return v.Scale; }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
     }
 
     private static long? OptLong(JsonElement a, string name) =>

@@ -35,7 +35,7 @@ if (build.status !== 0) fail('The build failed.');
 const output = join(root, 'src', 'DFRevit.Addin', 'bin', 'Release', 'net10.0-windows');
 mkdirSync(target, { recursive: true });
 try {
-  for (const name of readdirSync(output).filter((n) => n.startsWith('DFRevit.'))) {
+  for (const name of readdirSync(output).filter((n) => n.startsWith('DFRevit.') || n.startsWith('Microsoft.CodeAnalysis'))) {
     copyFileSync(join(output, name), join(target, name));
   }
 } catch (e) {
