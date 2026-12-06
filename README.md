@@ -55,7 +55,7 @@ Desktop to reload them once the add-in answers.
 | `list_types` | Families and their types, loadable and system, by category | yes | yes |
 | `list_styles` | Line styles, filled region types, text types, dimension types | yes | yes |
 | `list_views` | Views (type, scale, level, template, sheet) and sheets (with their views) | yes | yes |
-| `run_code` | Runs a C# method body on Revit's thread, read-only (see below) | yes | no |
+| `run_code` | Runs a C# method body on Revit's thread, read-only, or with `write` in one committed transaction (see below) | yes | no |
 | `design_options` | The option being edited (also in `revit_status`), and every option set with its options | yes | yes |
 | `set_design_option` | Switches the option being edited, or back to the Main Model (see below) | yes | yes |
 | `activate_view` | Opens a view or sheet by id or name | yes | yes |
@@ -77,7 +77,10 @@ found (hidden, or another Revit version or language) it says so and does nothing
 `run_code` is the way in for reads the other tools do not cover. The code is compiled with Roslyn 4.6.0, the
 version Rhino 8 ships, so Rhino.Inside.Revit and this add-in share one copy in Revit's process. It runs inside a
 transaction group that is always rolled back, so anything it changes, even in transactions of its own that it
-commits, is undone. Only a local program calling MCP may run it: it is not listed to browser pages (requests with
+commits, is undone. When Revit runs with `DFREVIT_ALLOW_WRITES=1`, a call that gives `write` (a short name for the
+change) runs the code in one transaction of that name, "DF Bridge: <name>", which is committed: its changes are kept
+as one step Revit's Undo takes back, and the code must not start transactions of its own. Without the setting,
+`write` is refused. Only a local program calling MCP may run it: it is not listed to browser pages (requests with
 an Origin) nor callable over the WebSocket. The first call takes about half a minute while Roslyn loads; later
 calls take well under a second.
 
@@ -101,15 +104,15 @@ Environment variables, read when Revit starts:
 | Variable | Default | |
 |---|---|---|
 | `DFREVIT_PORT` | `48884` | Use a second port to run a second Revit alongside |
-| `DFREVIT_ALLOW_WRITES` | off | `1` offers `set_parameter`. Off keeps the model read-only |
+| `DFREVIT_ALLOW_WRITES` | off | `1` offers `set_parameter` and `run_code`'s `write`. Off keeps the model read-only |
 | `DFREVIT_ORIGINS` | | Extra allowed web origins, comma separated |
 
 ## Security and confidentiality
 
 - It listens on localhost, and browser pages are refused unless their origin is on the list in
   `src/DFRevit.Addin/App.cs`. There is no token, so any program running as this user can call it, including
-  `run_code`, which runs any C# inside Revit. Its rollback keeps the model unchanged, but the code can still do what
-  any program can, such as reading files.
+  `run_code`, which runs any C# inside Revit. Its rollback keeps the model unchanged (unless writes are on and the
+  call gives `write`), but the code can still do what any program can, such as reading files.
 - What an AI client's tool calls return (names, parameters) goes to that client's model provider. Geometry
   is kept out: `export_geometry` is not offered over MCP. DF-TBR's rules limit what may leave the project;
   keep them in mind when pointing an AI client at a project model.

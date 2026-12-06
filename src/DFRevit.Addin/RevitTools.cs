@@ -116,8 +116,20 @@ internal static class RevitTools
             "System.Collections.Generic, Autodesk.Revit.DB and Autodesk.Revit.UI, and must end with return. Return plain values, " +
             "anonymous objects or lists of them, not Revit objects. Read-only: it runs in a transaction group that is always rolled " +
             "back, so any change it makes is undone. Example: return new FilteredElementCollector(doc).OfClass(typeof(Wall)).GetElementCount();",
-            Schema.Object(["code"], ("code", Schema.Str("The C# method body"))),
-            async (a, ct) => await CodeRunner.Run(revit, a.ReqStr("code"), ct),
+            allowWrites
+                ? Schema.Object(["code"], ("code", Schema.Str("The C# method body")),
+                    ("write", Schema.Str("Writes are on in this Revit: give a short name for the change to run the code in one transaction that " +
+                                         "is committed (one undo step in Revit), instead of read-only. Do not start transactions in the code then. " +
+                                         "Changes the model: confirm with the user first.")))
+                : Schema.Object(["code"], ("code", Schema.Str("The C# method body"))),
+            async (a, ct) =>
+            {
+                var write = a.Str("write");
+                if (write is not null && !allowWrites)
+                    throw new ToolException("Writes are off in this Revit. Start it with DFREVIT_ALLOW_WRITES=1 to let run_code change the model.");
+                return await CodeRunner.Run(revit, a.ReqStr("code"), string.IsNullOrWhiteSpace(write) ? null : write, ct);
+            },
+            ReadOnly: !allowWrites,
             ProgramsOnly: true));
 
         tools.Add(new Tool(

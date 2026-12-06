@@ -37,11 +37,13 @@ internal static class CodeRunner
 
     private static List<MetadataReference>? _references;
 
-    public static async Task<object?> Run(RevitDispatcher revit, string code, CancellationToken ct)
+    /// <param name="write">Null to run read-only; otherwise the name of the one transaction the code runs in, which is
+    /// committed, so its changes are kept as one undo step.</param>
+    public static async Task<object?> Run(RevitDispatcher revit, string code, string? write, CancellationToken ct)
     {
         // Compiling needs no Revit API, so it stays off Revit's thread.
         var image = await Task.Run(() => Compile(code), ct);
-        return await revit.Run<object?>(app => Execute(app, image), ct);
+        return await revit.Run<object?>(app => Execute(app, image, write), ct);
     }
 
     private static byte[] Compile(string code)
@@ -73,7 +75,7 @@ internal static class CodeRunner
             .Select(g => (MetadataReference)MetadataReference.CreateFromFile(g.First().Location))
             .ToList();
 
-    private static object? Execute(UIApplication app, byte[] image)
+    private static object? Execute(UIApplication app, byte[] image, string? write)
     {
         var uidoc = app.ActiveUIDocument;
         var doc = uidoc?.Document;
@@ -82,6 +84,21 @@ internal static class CodeRunner
         {
             var run = context.LoadFromStream(new MemoryStream(image)).GetType("Snippet")!.GetMethod("Run")!;
             object? result;
+            if (write is not null)
+            {
+                if (doc is null) throw new ToolException("No document is open in Revit.");
+                using var tx = new Transaction(doc, "DF Bridge: " + write);
+                if (tx.Start() != TransactionStatus.Started) throw new ToolException("Revit would not start a transaction, so the code did not run.");
+                try
+                {
+                    result = Invoke(run, app, uidoc, doc);
+                    // Read the result while the changes are in place, then keep them.
+                    var json = ToJson(result);
+                    if (tx.Commit() != TransactionStatus.Committed) throw new ToolException("Revit did not commit the changes.");
+                    return json;
+                }
+                finally { if (tx.HasStarted() && !tx.HasEnded()) tx.RollBack(); }
+            }
             if (doc is null || doc.IsReadOnly)
             {
                 result = Invoke(run, app, uidoc, doc);
