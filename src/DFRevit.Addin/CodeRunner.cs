@@ -13,8 +13,9 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace DFRevit.Addin;
 
 /// <summary>
-/// Compiles a C# method body and runs it on Revit's thread, read-only: it runs inside a transaction group that is
-/// always rolled back, so whatever it changes, even in transactions of its own that it commits, is undone. Roslyn is
+/// Compiles a C# method body and runs it on Revit's thread, read-only: it runs inside a transaction (in a transaction
+/// group) that is always rolled back, so whatever it changes is undone. The code must not start transactions of its
+/// own, in either mode: Revit refuses them while the bridge's is open, so none can be left open. Roslyn is
 /// the version Rhino 8 ships (4.6.0), so the two can share one copy in Revit's process.
 /// </summary>
 internal static class CodeRunner
@@ -105,11 +106,28 @@ internal static class CodeRunner
             }
             else
             {
+                // The code runs inside a transaction the bridge opens and rolls back, so it can change the model to try
+                // something out and nothing is kept. The code cannot start a transaction of its own (Revit refuses one
+                // while another is open), so it cannot leave one open either: a transaction left open when the group
+                // below is rolled back breaks Revit's undo, and Revit then crashes.
                 using var group = new TransactionGroup(doc, "DF Bridge: read-only code");
                 if (group.Start() != TransactionStatus.Started)
                     throw new ToolException("Revit would not start the transaction group that keeps the code read-only, so it did not run.");
-                try { result = Invoke(run, app, uidoc, doc); }
-                finally { if (group.HasStarted()) group.RollBack(); }
+                try
+                {
+                    using var tx = new Transaction(doc, "DF Bridge: read-only code");
+                    if (tx.Start() != TransactionStatus.Started)
+                        throw new ToolException("Revit would not start the transaction that keeps the code read-only, so it did not run.");
+                    try
+                    {
+                        result = Invoke(run, app, uidoc, doc);
+                        // Read the result while any changes are in place, as a write does, then undo them.
+                        var json = ToJson(result);
+                        return json;
+                    }
+                    finally { if (tx.HasStarted() && !tx.HasEnded()) tx.RollBack(); }
+                }
+                finally { if (group.HasStarted() && !group.HasEnded()) group.RollBack(); }
             }
             // Revit objects can be read only on this thread, so the result is turned into JSON here.
             return ToJson(result);

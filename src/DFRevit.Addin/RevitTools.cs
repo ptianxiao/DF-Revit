@@ -114,8 +114,9 @@ internal static class RevitTools
             "Runs C# on Revit's thread and returns what it returns, as JSON, for reads the other tools do not cover. The code is the " +
             "body of a method with app (UIApplication), uidoc (UIDocument) and doc (Document) in scope, using System, System.Linq, " +
             "System.Collections.Generic, Autodesk.Revit.DB and Autodesk.Revit.UI, and must end with return. Return plain values, " +
-            "anonymous objects or lists of them, not Revit objects. Read-only: it runs in a transaction group that is always rolled " +
-            "back, so any change it makes is undone. Example: return new FilteredElementCollector(doc).OfClass(typeof(Wall)).GetElementCount();",
+            "anonymous objects or lists of them, not Revit objects. Read-only: it runs in a transaction that is always rolled " +
+            "back, so it may change the model to try something and nothing is kept. Do not start transactions in the code (Revit " +
+            "refuses them while one is open; use a SubTransaction if needed). Example: return new FilteredElementCollector(doc).OfClass(typeof(Wall)).GetElementCount();",
             allowWrites
                 ? Schema.Object(["code"], ("code", Schema.Str("The C# method body")),
                     ("write", Schema.Str("Writes are on in this Revit: give a short name for the change to run the code in one transaction that " +

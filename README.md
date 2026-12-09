@@ -76,8 +76,11 @@ found (hidden, or another Revit version or language) it says so and does nothing
 
 `run_code` is the way in for reads the other tools do not cover. The code is compiled with Roslyn 4.6.0, the
 version Rhino 8 ships, so Rhino.Inside.Revit and this add-in share one copy in Revit's process. It runs inside a
-transaction group that is always rolled back, so anything it changes, even in transactions of its own that it
-commits, is undone. When Revit runs with `DFREVIT_ALLOW_WRITES=1`, a call that gives `write` (a short name for the
+transaction (in a transaction group) that is always rolled back, so it may change the model to try something out
+and nothing is kept. The code must not start transactions of its own: Revit refuses them while the bridge's is
+open (a `SubTransaction` works). The code used to run in a bare transaction group and open its own transactions;
+one left open when the group was rolled back broke Revit's undo and crashed Revit, which the bridge's own
+transaction now rules out. When Revit runs with `DFREVIT_ALLOW_WRITES=1`, a call that gives `write` (a short name for the
 change) runs the code in one transaction of that name, "DF Bridge: <name>", which is committed: its changes are kept
 as one step Revit's Undo takes back, and the code must not start transactions of its own. Without the setting,
 `write` is refused. Only a local program calling MCP may run it: it is not listed to browser pages (requests with
